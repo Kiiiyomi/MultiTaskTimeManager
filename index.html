@@ -458,14 +458,25 @@ details p { margin: 8px 0 0 0; line-height: 1.5; }
     📋 剪贴板极速同步 <span style="font-size:11px; font-weight:normal; color:#94a3b8;">手机平板互传</span>
   </div>
   
+  <div class="flex-row" style="gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">
+    <label style="font-size:12px;color:#64748b;">同步历史记录范围：
+      <select id="backupDaysSel" style="padding:4px;">
+        <option value="7" selected>最近 7 天</option>
+        <option value="1">最近 1 天</option>
+        <option value="3">最近 3 天</option>
+        <option value="all">全部历史</option>
+      </select>
+    </label>
+    <span style="font-size:11px;color:#94a3b8;">元数据（事项/约束/组合）始终全量，仅历史计时记录按窗口裁剪。</span>
+  </div>
   <div class="btn-row">
-    <button onclick="copyToClipboard()" style="background:#3b82f6;">📤 复制备份</button>
-    <button onclick="pasteFromClipboard()" style="background:#8b5cf6;">📥 粘贴恢复</button>
+    <button onclick="copyToClipboard()" style="background:#3b82f6;">📤 复制增量备份</button>
+    <button onclick="pasteFromClipboard()" style="background:#8b5cf6;">📥 粘贴合并</button>
   </div>
   
   <textarea id="backupClipboardText" placeholder="点击“复制备份”会复制到剪贴板；点击“粘贴恢复”会自动读取剪贴板；也可手动在此粘贴代码。" style="width:100%; box-sizing:border-box; padding:10px; border:1px solid #e2e8f0; border-radius:8px; font-size:13px; background:#f8fafc; min-height:80px; resize:vertical; font-family:monospace; margin-bottom:10px;"></textarea>
   
-  <button onclick="restoreFromText()" style="width:100%; background:#f59e0b; font-weight:bold;">从上方文本恢复数据 (会覆盖)</button>
+  <button onclick="restoreFromText()" style="width:100%; background:#f59e0b; font-weight:bold;">从上方文本智能合并（按 id 取新，不删更早记录）</button>
 </div>
 
 <!-- 2. 中频：本地文件备份 -->
@@ -760,6 +771,11 @@ details p { margin: 8px 0 0 0; line-height: 1.5; }
     <button onclick="cApplyFixed(false)" style="font-size:12px;padding:6px 12px;background:#15803d;color:#fff;">应用到选中</button>
     <button onclick="cApplyFixed(true)" style="font-size:12px;padding:6px 12px;background:#fff;color:#15803d;border:1px solid #bbf7d0;">清除该约束</button>
   </div>
+  <div style="font-weight:bold;font-size:13px;color:#334155;margin:10px 0 6px;">②b 预估耗时（统一覆盖为，单位分钟）</div>
+  <div class="flex-row" style="gap:8px;flex-wrap:wrap;align-items:center;">
+    <label style="font-size:12px;">预估 <input type="number" min="1" id="cEst" value="30" style="padding:5px;width:80px;"> 分钟</label>
+    <button onclick="cApplyEst()" style="font-size:12px;padding:6px 12px;background:#334155;color:#fff;">应用到选中</button>
+  </div>
   <div style="font-weight:bold;font-size:13px;color:#b91c1c;margin:10px 0 6px;">③ 时段避让（为选中事项各加一条禁用时段）</div>
   <div class="flex-row" style="gap:8px;flex-wrap:wrap;align-items:center;">
     <label style="font-size:12px;">起 <input type="time" id="cAvoidStart" value="00:00" style="padding:5px;"></label>
@@ -985,12 +1001,13 @@ function isEventDoneForDate(ev, targetViewDateStr) {
     return doneDates.includes(targetViewDateStr);
   }
   
+  const effTarget = (targetViewDateStr === realNowStr) ? getEvTodayStr(ev, realNow) : targetViewDateStr;
   if (ev.freq === "每周") {
-    const targetWeekKey = getWeekKey(targetViewDateStr);
+    const targetWeekKey = getWeekKey(effTarget);
     return doneDates.some(d => getWeekKey(d) === targetWeekKey);
   }
   if (ev.freq === "每月") {
-    const td = new Date(targetViewDateStr + 'T00:00:00');
+    const td = new Date(effTarget + 'T00:00:00');
     return doneDates.some(d => {
       const dd = new Date(d + 'T00:00:00');
       return dd.getFullYear() === td.getFullYear() && dd.getMonth() === td.getMonth();
@@ -1024,6 +1041,8 @@ function loadDB(){
   if(typeof db.settings.scheduleMode === 'undefined') db.settings.scheduleMode = false;
   if(!Array.isArray(db.settings.scheduledIds)) db.settings.scheduledIds = [];
   if(!Array.isArray(db.settings.avoidRules)) db.settings.avoidRules = [];
+  if(!db.deleted || typeof db.deleted!=='object') db.deleted={};
+  if(!db.settings._sigCache || typeof db.settings._sigCache!=='object') db.settings._sigCache={};
   
   if(!db.doneEvents) db.doneEvents = {};
   if(!db.skippedEvents) db.skippedEvents = {};
@@ -1097,7 +1116,26 @@ function loadDB(){
   processDailyTransition();
 }
 
+function _syncSig(ev){
+  return JSON.stringify([ev.name,ev.cat,ev.freq,ev.quad,ev.est,ev.deadline,ev.dailyDeadline,
+    (Array.isArray(ev.dailyFixed)?ev.dailyFixed.map(s=>s.time):ev.dailyFixed),
+    ev.fixedOverride,ev.dayBoundary,ev.note,!!ev.isArchived,!!ev.isPinned,ev.actionDateTime]);
+}
+function stampSyncMeta(){
+  if(!db.deleted || typeof db.deleted!=='object') db.deleted={};
+  if(!db.settings) db.settings={};
+  if(!db.settings._sigCache || typeof db.settings._sigCache!=='object') db.settings._sigCache={};
+  const cache=db.settings._sigCache, present={};
+  (db.events||[]).forEach(ev=>{
+    present[ev.id]=1;
+    const sig=_syncSig(ev);
+    if(cache[ev.id]!==sig){ ev.updatedAt=Date.now(); cache[ev.id]=sig; }
+  });
+  Object.keys(cache).forEach(id=>{ if(!present[id]){ if(!db.deleted[id]) db.deleted[id]=Date.now(); delete cache[id]; } });
+  Object.keys(db.deleted).forEach(id=>{ if(present[id]) delete db.deleted[id]; });
+}
 function saveDB(){ 
+  stampSyncMeta();
   pruneEmptyCategories();
   localStorage.setItem(DB_KEY, JSON.stringify({ ...db, batchChecked: Array.from(db.batchChecked) })); 
 }
@@ -1142,10 +1180,10 @@ function effectiveFixedSegs(ev, dateStr){
   if(Array.isArray(ov)){
     return ev.dailyFixed.map((seg,i)=>{
       const t = (ov[i]===undefined) ? seg.time : ov[i];
-      return (t && hhmmToMin(t)>=0) ? {time:t} : null;
+      return (t && hhmmToMin(t)>=0) ? {time:t, idx:i} : null;
     }).filter(Boolean);
   }
-  return ev.dailyFixed.filter(seg=>seg && hhmmToMin(seg.time)>=0);
+  return ev.dailyFixed.map((seg,i)=>({time:seg.time, idx:i})).filter(seg=>seg && hhmmToMin(seg.time)>=0);
 }
 function ruleActiveOnDay(rule, dateStr){
   const dow=new Date(dateStr+"T00:00:00").getDay();
@@ -1195,38 +1233,63 @@ function placeBefore(desiredEnd, dur, dayStart, occupied, forbidden){
 }
 function openAvoidModal(){ document.getElementById("avoidModal").classList.add("show"); fillAvoidTargets(); renderAvoidList(); }
 function closeAvoidModal(){ document.getElementById("avoidModal").classList.remove("show"); }
-function adjustFixedBlock(evId, dateStr, baseTime){
-  const ev=db.events.find(e=>e.id===evId); if(!ev||!Array.isArray(ev.dailyFixed)||!ev.dailyFixed.length) return;
-  const idx=ev.dailyFixed.findIndex(s=>s.time===baseTime); if(idx<0) return;
-  if(!ev.fixedOverride) ev.fixedOverride={};
-  let ov=ev.fixedOverride[dateStr];
-  if(!Array.isArray(ov)){ ov=ev.dailyFixed.map(s=>s.time); }   // 物化为与段数对齐的数组
-  while(ov.length<ev.dailyFixed.length){ ov.push(ev.dailyFixed[ov.length]?ev.dailyFixed[ov.length].time:null); }
-  const cur=(ov[idx]===null)?'':(ov[idx]===undefined?ev.dailyFixed[idx].time:ov[idx]);
-  const v=prompt("调整「"+ev.name+"」在 "+dateStr+" 这一段固定开始时间\n输入 HH:MM 改时间；输入 skip 今天跳过这段；输入 reset 恢复每天默认", cur);
-  if(v===null) return;
-  const t=v.trim().toLowerCase();
-  if(t==='skip'){ ov[idx]=null; }
-  else if(t==='reset'){ ov[idx]=undefined; }
-  else if(/^\d{1,2}:\d{2}$/.test(t)){ const p=t.split(":"); ov[idx]=String(Math.min(23,+p[0])).padStart(2,"0")+":"+String(Math.min(59,+p[1])).padStart(2,"0"); }
-  else { alert("时间格式应为 HH:MM、skip 或 reset"); return; }
-  // 当天覆盖若与每天默认完全一致，则清除覆盖
-  if(ov.every((x,i)=> x===undefined || x===ev.dailyFixed[i].time)){ delete ev.fixedOverride[dateStr]; }
-  else { ev.fixedOverride[dateStr]=ov; }
-  saveDB(); renderAxis(); renderTodos(); recalcLoad();
+function openFixedEditModal(evId, dateStr, segIdx){
+  const ev=db.events.find(e=>e.id===evId);
+  if(!ev||!Array.isArray(ev.dailyFixed)||segIdx==null||segIdx<0||!ev.dailyFixed[segIdx]) return;
+  const ovArr=(ev.fixedOverride&&Array.isArray(ev.fixedOverride[dateStr]))?ev.fixedOverride[dateStr]:null;
+  let curTime = (ovArr && ovArr[segIdx]!==undefined) ? (ovArr[segIdx]==null?'':ovArr[segIdx]) : ev.dailyFixed[segIdx].time;
+  const ov=mkOverlay();
+  ov.box.innerHTML='<div style="font-weight:bold;font-size:15px;margin-bottom:10px;">📌 调整「'+escHtml(ev.name)+'」当天这一段</div>'+
+    '<div style="font-size:13px;color:#475569;margin-bottom:8px;">开始时间 <input id="fxEditTime" type="time" value="'+(curTime||"")+'" style="padding:5px;"></div>'+
+    '<div style="font-size:13px;color:#475569;margin-bottom:10px;">预估耗时(分钟) <input id="fxEditEst" type="number" min="1" value="'+(ev.est||30)+'" style="padding:5px;width:90px;"></div>'+
+    '<div style="color:#94a3b8;font-size:11px;margin-bottom:14px;">预估耗时为该事项整体设置，会影响它的所有时段与排期。要跳过/删除当天这一段，请直接点时间轴上该块右上角的 ✕。</div>'+
+    '<div style="display:flex;gap:8px;justify-content:space-between;align-items:center;">'+
+      '<button type="button" data-act="restore" style="padding:8px 12px;background:#fff;color:#15803d;border:1px solid #bbf7d0;border-radius:8px;cursor:pointer;">↺ 恢复每天默认</button>'+
+      '<div style="display:flex;gap:8px;">'+
+        '<button type="button" data-act="cancel" style="padding:8px 14px;background:#fff;color:#555;border:1px solid #ccc;border-radius:8px;cursor:pointer;">取消</button>'+
+        '<button type="button" data-act="save" style="padding:8px 14px;background:#409c94;color:#fff;border:none;border-radius:8px;cursor:pointer;">保存</button>'+
+      '</div>'+
+    '</div>';
+  document.body.appendChild(ov.mask);
+  ov.mask.addEventListener("click",function(e){ if(e.target===ov.mask) ov.mask.remove(); });
+  ov.box.addEventListener("click",function(e){
+    const t=e.target.closest("[data-act]"); if(!t) return; const a=t.getAttribute("data-act");
+    if(a==="cancel"){ ov.mask.remove(); return; }
+    if(a==="restore"){ if(ev.fixedOverride) delete ev.fixedOverride[dateStr]; saveDB(); renderAxis(); renderTodos(); recalcLoad(); ov.mask.remove(); showToast("已恢复每天默认"); return; }
+    if(a==="save"){
+      const tv=(document.getElementById("fxEditTime").value||"").trim();
+      const est=Number(document.getElementById("fxEditEst").value);
+      if(!/^\d{1,2}:\d{2}$/.test(tv)) return alert("请选择开始时间");
+      if(isNaN(est)||est<1) return alert("预估耗时应为正整数分钟");
+      pushUndo("改固定段");
+      ev.est=Math.round(est);
+      if(!ev.fixedOverride) ev.fixedOverride={};
+      let ov2=ev.fixedOverride[dateStr];
+      if(!Array.isArray(ov2)) ov2=ev.dailyFixed.map(s=>s.time);
+      while(ov2.length<ev.dailyFixed.length){ ov2.push(ev.dailyFixed[ov2.length]?ev.dailyFixed[ov2.length].time:null); }
+      const p=tv.split(":");
+      ov2[segIdx]=String(Math.min(23,+p[0])).padStart(2,"0")+":"+String(Math.min(59,+p[1])).padStart(2,"0");
+      ev.fixedOverride[dateStr]=ov2;
+      saveDB(); renderAxis(); renderTodos(); recalcLoad(); ov.mask.remove(); showToast("已更新固定时段"); return;
+    }
+  });
 }
 // 时间轴块上的删除：普通/截止块清空当天排期；每日固定块今天跳过该段
-function removeAxisBlock(type, evId, dateStr, fixedTime){
+function removeAxisBlock(type, evId, dateStr, fixedIdx){
   const ev=db.events.find(e=>e.id===evId); if(!ev) return;
   pushUndo(type==='fixed'?'取消今日固定段':'取消排期');
-  if(type==='fixed' && fixedTime){
-    if(!ev.fixedOverride) ev.fixedOverride={};
-    let ov=ev.fixedOverride[dateStr];
-    if(!Array.isArray(ov)) ov=ev.dailyFixed.map(s=>s.time);
-    while(ov.length<ev.dailyFixed.length){ ov.push(ev.dailyFixed[ov.length]?ev.dailyFixed[ov.length].time:null); }
-    const idx=ev.dailyFixed.findIndex(s=>s.time===fixedTime);
-    if(idx>=0) ov[idx]=null;
-    ev.fixedOverride[dateStr]=ov;
+  if(type==='fixed'){
+    const idx=Number(fixedIdx);
+    if(idx>=0 && Array.isArray(ev.dailyFixed) && idx<ev.dailyFixed.length){
+      if(!ev.fixedOverride) ev.fixedOverride={};
+      let ov=ev.fixedOverride[dateStr];
+      if(!Array.isArray(ov)) ov=ev.dailyFixed.map(s=>s.time);
+      while(ov.length<ev.dailyFixed.length){ ov.push(ev.dailyFixed[ov.length]?ev.dailyFixed[ov.length].time:null); }
+      ov[idx]=null;
+      // 全部回到默认则清除当天覆盖
+      if(ov.every((x,i)=> x===undefined || x===ev.dailyFixed[i].time)){ delete ev.fixedOverride[dateStr]; }
+      else { ev.fixedOverride[dateStr]=ov; }
+    }
   } else {
     if(ev.actionDateTime && ev.actionDateTime.startsWith(dateStr)) ev.actionDateTime="";
   }
@@ -1336,6 +1399,14 @@ function cApplyFixed(clear){
   cSelectedEvents().forEach(e=>{ e.dailyFixed=segs.slice(); e.fixedOverride={}; });
   saveDB(); renderConstraintList(); renderTodos(); renderAxis(); recalcLoad(); showToast(clear?"已清除每日固定":"已设置每日固定 "+segs.map(s=>s.time).join(','));
 }
+function cApplyEst(){
+  if(!cNeedSel()) return;
+  const v=Number(document.getElementById("cEst").value);
+  if(isNaN(v)||v<1) return showToast("请填写有效预估分钟");
+  pushUndo("批量设预估");
+  cSelectedEvents().forEach(e=>{ e.est=Math.round(v); });
+  saveDB(); renderConstraintList(); renderTodos(); renderAxis(); recalcLoad(); showToast("已设置预估耗时 "+Math.round(v)+" 分钟");
+}
 function cApplyAvoid(){
   if(!cNeedSel()) return;
   const start=document.getElementById("cAvoidStart").value, end=document.getElementById("cAvoidEnd").value;
@@ -1387,17 +1458,8 @@ function recalcLoad(){
           plannedSleepMin += (ev.est || 30);
       }
   });
-  // 每日固定事项同样占用今日可用容量（无 actionDateTime，需单独并入，避免"排了却不占容量"）
-  let fixedMin = 0, fixedSleepMin = 0;
-  db.events.forEach(ev => {
-      const segs = effectiveFixedSegs(ev, todayDateStr);
-      if(!segs.length || ev.isArchived) return;
-      if(isEventDoneForDate(ev, todayDateStr) || isEventSkippedForDate(ev.id, todayDateStr)) return;
-      if(ev.actionDateTime && ev.actionDateTime.startsWith(todayDateStr)) return; // 已单独计入
-      const d = (ev.est || 30) * segs.length; fixedMin += d;
-      if(isSleepEv(ev)) fixedSleepMin += d;
-  });
-  const plannedMin = plannedTasks.reduce((s, ev) => s + (ev.est || 30), 0) + fixedMin;
+  // 路线A：每日固定时段仅作"参考排期 + 到点提醒"，不占用今日可用容量、不参与时间余量计算。
+  const plannedMin = plannedTasks.reduce((s, ev) => s + (ev.est || 30), 0);
 
   // 排期选择池（已勾选但尚未应用时间的待排事项），实时计入容量
   let poolTodoMin = 0;
@@ -1424,7 +1486,7 @@ function recalcLoad(){
   // 只有"已记录的睡眠"才真正抵扣目标睡眠需求；
   // 手动添加/排期池的睡眠计划是"打算睡、还没睡"，不抵扣已睡时长，但仍抵扣系统额外预留（避免预留与计划双重占时）。
   const sleepCoveredMin = actualSleepMin;
-  let virtualSleepMin = Math.max(0, targetSleepMin - actualSleepMin - plannedSleepMin - poolSleepMin - fixedSleepMin);
+  let virtualSleepMin = Math.max(0, targetSleepMin - actualSleepMin - plannedSleepMin - poolSleepMin);
   const sleepPlanMin = plannedSleepMin + poolSleepMin; // 未发生的睡眠计划总量（已计入待办预估/已选待排，占用容量）
 
   // 剩余自然时间 (到今晚24点)
@@ -1698,7 +1760,7 @@ function getFilteredTasksForDate(targetViewDateStr) {
                isForView = true;
            } else {
                if (ev.freq === "每日") isForView = true;
-               if (ev.freq === "每周" && getWeekKey(targetViewDateStr) === getWeekKey(realNowStr)) isForView = true;
+               if (ev.freq === "每周" && getWeekKey(targetViewDateStr) === getWeekKey(getEvTodayStr(ev, realNow))) isForView = true;
                if (ev.freq === "每月") {
                    const d1 = new Date(targetViewDateStr + 'T00:00:00'), d2 = realNow;
                    if(d1.getMonth() === d2.getMonth() && d1.getFullYear() === d2.getFullYear()) isForView = true;
@@ -2101,11 +2163,11 @@ function toggleDone(evId, targetDateStr, isExpired = false){
     }
   } else {
     if (ev.freq === "每周") {
-      const targetWeekKey = getWeekKey(targetDateStr);
+      const targetWeekKey = getWeekKey(recordDateStr);
       relatedDates = doneDates.filter(d => getWeekKey(d) === targetWeekKey);
       isDone = relatedDates.length > 0;
     } else if (ev.freq === "每月") {
-      const td = new Date(targetDateStr + 'T00:00:00');
+      const td = new Date(recordDateStr + 'T00:00:00');
       relatedDates = doneDates.filter(d => {
         const dd = new Date(d + 'T00:00:00');
         return dd.getFullYear() === td.getFullYear() && dd.getMonth() === td.getMonth();
@@ -2394,6 +2456,7 @@ function renderAxis(){
   const dayEnd = dayStart + 24 * 3600 * 1000;
   let actualEvents = [];
   let plannedEvents = [];
+  let fixedEvents = [];
   
   db.records.forEach(r => {
       const st = new Date(r.start).getTime();
@@ -2434,7 +2497,7 @@ function renderAxis(){
       segs.forEach(seg => {
           const sMin = hhmmToMin(seg.time); if(sMin < 0) return;
           const st = dayStartMs + sMin * 60000, et = st + (ev.est || 30) * 60000;
-          plannedEvents.push({ type:'planned', fixed:true, id:ev.id, fixedTime:seg.time, title:'📌 ' + ev.name,
+          fixedEvents.push({ type:'planned', fixed:true, id:ev.id, fixedTime:seg.time, fixedIdx:(seg.idx!==undefined?seg.idx:-1), title:'📌 ' + ev.name,
               cat:(ev.cat || "未分类").split("/").pop(), startMs:st, endMs:et });
       });
   });
@@ -2467,7 +2530,7 @@ function renderAxis(){
       occupiedIntervals.sort((a,b)=>a[0]-b[0]);
   });
   
-  let viewEvents = [...actualEvents, ...plannedEvents];
+  let viewEvents = [...actualEvents, ...plannedEvents, ...fixedEvents];
   viewEvents.sort((a, b) => a.startMs - b.startMs || b.endMs - a.endMs);
   
   let groups = [];
@@ -2565,7 +2628,7 @@ function renderAxis(){
       }
       
       if(ev.type !== 'actual'){
-          html += `<span onclick="event.stopPropagation(); removeAxisBlock('${ev.fixed?'fixed':'plan'}','${ev.id}','${targetDateStr}','${ev.fixed?(ev.fixedTime||''):''}')" title="取消今日此块" style="position:absolute;top:1px;right:2px;font-size:11px;line-height:1;color:#dc2626;background:rgba(255,255,255,.85);border-radius:3px;padding:0 3px;cursor:pointer;z-index:30;">✕</span>`;
+          html += `<span onclick="event.stopPropagation(); removeAxisBlock('${ev.fixed?'fixed':'plan'}','${ev.id}','${targetDateStr}','${ev.fixed?(ev.fixedIdx!==undefined?ev.fixedIdx:-1):''}')" title="取消今日此块" style="position:absolute;top:1px;right:2px;font-size:11px;line-height:1;color:#dc2626;background:rgba(255,255,255,.85);border-radius:3px;padding:0 3px;cursor:pointer;z-index:30;">✕</span>`;
       }
       block.innerHTML = html;
       
@@ -2578,7 +2641,7 @@ function renderAxis(){
       }
       block.onclick = () => {
           if(ev.type === 'actual') openAxisEditModal(ev.id);
-          else if(ev.fixed) adjustFixedBlock(ev.id, targetDateStr, ev.fixedTime);
+          else if(ev.fixed) openFixedEditModal(ev.id, targetDateStr, ev.fixedIdx);
           else openEditModal(ev.id);
       };
       
@@ -2610,13 +2673,13 @@ function renderAxis(){
       }
 
       const line = document.createElement("div");
-      line.style.cssText = `position:absolute;left:0;right:0;top:${latestM*currentAxisScale}px;border-top:2px dashed #dc2626;pointer-events:none;z-index:6;`;
+      line.style.cssText = `position:absolute;left:0;right:0;top:${latestM*currentAxisScale}px;border-top:2px dashed #dc2626;pointer-events:none;z-index:60;`;
       line.appendChild(makeTag("⏰ 截止 " + fmt(latestM), -30));
       grid.appendChild(line);
 
       if(latestStartM >= 0){
           const sline = document.createElement("div");
-          sline.style.cssText = `position:absolute;left:0;right:0;top:${latestStartM*currentAxisScale}px;border-top:2px dashed #f59e0b;pointer-events:none;z-index:6;`;
+          sline.style.cssText = `position:absolute;left:0;right:0;top:${latestStartM*currentAxisScale}px;border-top:2px dashed #f59e0b;pointer-events:none;z-index:60;`;
           sline.appendChild(makeTag("⏳ 最晚 " + fmt(latestStartM) + " 开始", -30));
           grid.appendChild(sline);
       }
@@ -3639,30 +3702,24 @@ function calcAxisTime(source) {
   const startEl = document.getElementById("addAxisTimeStart");
   const endEl = document.getElementById("addAxisTimeEnd");
   const durEl = document.getElementById("addAxisDur");
-  
-  const startStr = startEl.value, endStr = endEl.value, durVal = Number(durEl.value);
-  
+  const stV = startEl.value ? new Date(startEl.value) : null;
+  const etV = endEl.value ? new Date(endEl.value) : null;
+  const stOk = stV && !isNaN(stV.getTime());
+  const etOk = etV && !isNaN(etV.getTime());
+  // 起止都有效：始终反算耗时（不受锁定影响）
+  if (stOk && etOk) {
+      const diff = (etV - stV) / 60000;
+      if (diff >= 0) durEl.value = Math.round(diff);
+      return;
+  }
+  const durVal = Number(durEl.value);
   if (pinState.addAxis.start) {
-      if (startStr && durVal > 0) {
-          const end = new Date(new Date(startStr).getTime() + durVal * 60000);
-          endEl.value = formatDatetimeLocal(end);
-      }
+      if (stOk && durVal > 0) { const end = new Date(stV.getTime() + durVal*60000); endEl.value = formatDatetimeLocal(end); }
   } else if (pinState.addAxis.end) {
-      if (endStr && durVal > 0) {
-          const start = new Date(new Date(endStr).getTime() - durVal * 60000);
-          startEl.value = formatDatetimeLocal(start);
-      }
+      if (etOk && durVal > 0) { const start = new Date(etV.getTime() - durVal*60000); startEl.value = formatDatetimeLocal(start); }
   } else {
-      if (startStr && endStr) {
-          const diff = (new Date(endStr) - new Date(startStr)) / 60000; 
-          if (diff >= 0) durEl.value = Math.round(diff);
-      } else if (startStr && durVal > 0) {
-          const end = new Date(new Date(startStr).getTime() + durVal * 60000);
-          endEl.value = formatDatetimeLocal(end);
-      } else if (endStr && durVal > 0) {
-          const start = new Date(new Date(endStr).getTime() - durVal * 60000);
-          startEl.value = formatDatetimeLocal(start);
-      }
+      if (stOk && durVal > 0) { const end = new Date(stV.getTime() + durVal*60000); endEl.value = formatDatetimeLocal(end); }
+      else if (etOk && durVal > 0) { const start = new Date(etV.getTime() - durVal*60000); startEl.value = formatDatetimeLocal(start); }
   }
 }
 
@@ -3670,29 +3727,23 @@ function calcAxisEditTime(source) {
   const startEl = document.getElementById("axisEditTimeStart");
   const endEl = document.getElementById("axisEditTimeEnd");
   const durEl = document.getElementById("axisEditDur");
-  const startStr = startEl.value, endStr = endEl.value, durVal = Number(durEl.value);
-
+  const stV = startEl.value ? new Date(startEl.value) : null;
+  const etV = endEl.value ? new Date(endEl.value) : null;
+  const stOk = stV && !isNaN(stV.getTime());
+  const etOk = etV && !isNaN(etV.getTime());
+  if (stOk && etOk) {
+      const diff = (etV - stV) / 60000;
+      if (diff >= 0) durEl.value = Math.round(diff);
+      return;
+  }
+  const durVal = Number(durEl.value);
   if (pinState.axisEdit.start) {
-      if (startStr && durVal > 0) {
-          const end = new Date(new Date(startStr).getTime() + durVal * 60000);
-          endEl.value = formatDatetimeLocal(end);
-      }
+      if (stOk && durVal > 0) { const end = new Date(stV.getTime() + durVal*60000); endEl.value = formatDatetimeLocal(end); }
   } else if (pinState.axisEdit.end) {
-      if (endStr && durVal > 0) {
-          const start = new Date(new Date(endStr).getTime() - durVal * 60000);
-          startEl.value = formatDatetimeLocal(start);
-      }
+      if (etOk && durVal > 0) { const start = new Date(etV.getTime() - durVal*60000); startEl.value = formatDatetimeLocal(start); }
   } else {
-      if (startStr && endStr) {
-          const diff = (new Date(endStr) - new Date(startStr)) / 60000; 
-          if (diff >= 0) durEl.value = Math.round(diff);
-      } else if (startStr && durVal > 0) {
-          const end = new Date(new Date(startStr).getTime() + durVal * 60000);
-          endEl.value = formatDatetimeLocal(end);
-      } else if (endStr && durVal > 0) {
-          const start = new Date(new Date(endStr).getTime() - durVal * 60000);
-          startEl.value = formatDatetimeLocal(start);
-      }
+      if (stOk && durVal > 0) { const end = new Date(stV.getTime() + durVal*60000); endEl.value = formatDatetimeLocal(end); }
+      else if (etOk && durVal > 0) { const start = new Date(etV.getTime() - durVal*60000); startEl.value = formatDatetimeLocal(start); }
   }
 }
 
@@ -4111,19 +4162,29 @@ function importBackup(input){
 }
 
 /* ================= 剪贴板同步逻辑 ================= */
+function buildSyncPayload(days){
+  if(!db.deleted||typeof db.deleted!=='object') db.deleted={};
+  let recs;
+  if(days==='all'){ recs=(db.records||[]); }
+  else { const N=Number(days)||7; const cutoff=Date.now()-N*86400000;
+    recs=(db.records||[]).filter(r=>{ const t=new Date(r.end).getTime(); return !isNaN(t)&&t>=cutoff; }); }
+  const payload={ syncVersion:1, ts:Date.now(), days:days,
+    meta:{ events:db.events||[], doneEvents:db.doneEvents||{}, skippedEvents:db.skippedEvents||{},
+      categories:db.categories||[], combos:Array.isArray(db.combos)?db.combos:[], deleted:db.deleted,
+      settings:{ sleepNeed:(db.settings&&db.settings.sleepNeed)||7.5, avoidRules:(db.settings&&db.settings.avoidRules)||[] } },
+    records:recs };
+  return JSON.stringify(payload);
+}
 function copyToClipboard() {
-    const text = JSON.stringify({...db, batchChecked: Array.from(db.batchChecked)}, null, 2);
-    
+    const daysEl=document.getElementById("backupDaysSel");
+    const days=daysEl?daysEl.value:'7';
+    const text = buildSyncPayload(days);
     if (navigator.clipboard && window.isSecureContext) {
-        navigator.clipboard.writeText(text).then(() => {
-            showToast('✅ 备份已复制到剪贴板');
-        }).catch(err => {
-            showToast('⚠️ 复制失败，已填入下方文本框供手动复制');
-            document.getElementById("backupClipboardText").value = text;
-        });
+        navigator.clipboard.writeText(text).then(() => { showToast('✅ 增量备份已复制到剪贴板（元数据全量+最近记录）'); })
+        .catch(err => { showToast('⚠️ 复制失败，已填入下方文本框供手动复制'); document.getElementById("backupClipboardText").value=text; });
     } else {
         showToast('⚠️ 浏览器限制无法直接复制，已填入下方文本框供手动复制');
-        document.getElementById("backupClipboardText").value = text;
+        document.getElementById("backupClipboardText").value=text;
     }
 }
 
@@ -4142,6 +4203,58 @@ function pasteFromClipboard() {
     }
 }
 
+function _mergePeriodMap(target, inc){
+  if(!inc) return;
+  Object.keys(inc).forEach(id=>{
+    let ta=Array.isArray(target[id])?target[id]:(target[id]?[target[id]]:[]);
+    let ia=Array.isArray(inc[id])?inc[id]:(inc[id]?[inc[id]]:[]);
+    target[id]=Array.from(new Set(ta.concat(ia)));
+  });
+}
+function _normSyncEvents(){
+  (db.events||[]).forEach(ev=>{
+    if(!ev.cat) ev.cat="未分类"; if(ev.quad===undefined) ev.quad=2; if(ev.est===undefined) ev.est=30;
+    if(!ev.freq) ev.freq=ev.repeatPlan||"每日"; if(ev.note===undefined) ev.note=""; if(ev.dayBoundary===undefined) ev.dayBoundary="";
+    if(ev.isPinned===undefined) ev.isPinned=false; if(typeof ev.dailyDeadline==='undefined') ev.dailyDeadline="";
+    if(typeof ev.dailyFixed==='string'){ ev.dailyFixed=ev.dailyFixed?[{time:ev.dailyFixed}]:[]; } if(!Array.isArray(ev.dailyFixed)) ev.dailyFixed=[];
+    if(!ev.fixedOverride||typeof ev.fixedOverride!=='object') ev.fixedOverride={};
+  });
+}
+function mergeSyncIncoming(data){
+  if(!db.deleted||typeof db.deleted!=='object') db.deleted={};
+  const localEv={}; (db.events||[]).forEach(e=>localEv[e.id]=e);
+  const incEv=Array.isArray(data.meta&&data.meta.events)?data.meta.events:[];
+  incEv.forEach(ie=>{
+    if(!ie||!ie.id) return;
+    const lt=localEv[ie.id]?(localEv[ie.id].updatedAt||0):-1;
+    const it=ie.updatedAt||0;
+    if(db.deleted[ie.id] && db.deleted[ie.id]>it) return;
+    if(it>=lt){ db.events=(db.events||[]).filter(e=>e.id!==ie.id); db.events.push(ie); if(db.deleted[ie.id]) delete db.deleted[ie.id]; }
+  });
+  const incDel=(data.meta&&data.meta.deleted)||{};
+  Object.keys(incDel).forEach(id=>{
+    const dt=incDel[id]; const loc=(db.events||[]).find(e=>e.id===id);
+    if(!loc){ if(!db.deleted[id]||db.deleted[id]<dt) db.deleted[id]=dt; return; }
+    if(dt>(loc.updatedAt||0)){ db.events=db.events.filter(e=>e.id!==id); db.deleted[id]=dt; }
+  });
+  db.doneEvents=db.doneEvents||{}; db.skippedEvents=db.skippedEvents||{};
+  _mergePeriodMap(db.doneEvents, data.meta&&data.meta.doneEvents);
+  _mergePeriodMap(db.skippedEvents, data.meta&&data.meta.skippedEvents);
+  (data.meta&&data.meta.categories||[]).forEach(c=>{ if(!db.categories.includes(c)) db.categories.push(c); });
+  const incAv=(data.meta&&data.meta.settings&&data.meta.settings.avoidRules)||[];
+  if(!Array.isArray(db.settings.avoidRules)) db.settings.avoidRules=[];
+  const avIds=new Set(db.settings.avoidRules.map(r=>r.id));
+  incAv.forEach(r=>{ if(r&&!avIds.has(r.id)) db.settings.avoidRules.push(r); });
+  if(data.meta&&data.meta.settings&&typeof data.meta.settings.sleepNeed==='number') db.settings.sleepNeed=data.meta.settings.sleepNeed;
+  if(Array.isArray(data.meta&&data.meta.combos)) db.combos=data.meta.combos;
+  const recIndex={}; (db.records||[]).forEach(r=>recIndex[r.rid]=r);
+  (data.records||[]).forEach(nr=>{
+    if(!nr||!nr.rid) return;
+    if(recIndex[nr.rid]){ const cur=recIndex[nr.rid]; if(nr.end!==cur.end||nr.durationMs!==cur.durationMs){ Object.assign(cur,nr); } }
+    else { db.records.push(nr); }
+  });
+  _normSyncEvents();
+}
 function restoreFromText() {
     const text = document.getElementById("backupClipboardText").value.trim();
     if (!text) {
@@ -4149,11 +4262,18 @@ function restoreFromText() {
     }
     try {
         const data = JSON.parse(text);
-        if (!confirm("⚠️ 检测到备份数据，确认覆盖当前设备的所有数据吗？（此操作不可逆）")) {
+        pushUndo("从文本恢复备份");
+        if (data && data.syncVersion) {
+            db.settings=db.settings||{};
+            mergeSyncIncoming(data);
+            db.batchChecked=new Set(Array.isArray(db.batchChecked)?db.batchChecked:[]);
+            saveDB(); document.getElementById("sleepNeed").value=db.settings.sleepNeed; renderAll();
+            showToast('🎉 已增量合并（按 id 取新·记录只增不删更早）');
             return;
         }
-        
-        pushUndo("从文本恢复备份");
+        if (!confirm("⚠️ 检测到旧版全量备份，确认覆盖当前设备的所有数据吗？（此操作不可逆）")) {
+            return;
+        }
         db = data;
         db.settings = db.settings || {sleepNeed:7.5, lastActiveDate: '', todoCatFilters: [], todoViewMode: 'all', pinnedCombos: [], quadCollapsed: {1:false,2:false,3:false,4:false,0:false}, scheduleMode: false, scheduledIds: []}; 
         if(!db.settings.todoCatFilters) db.settings.todoCatFilters = [];
@@ -4450,9 +4570,11 @@ function openMemberPicker(combo, onDone){
   }
   function updateCount(){ if(countEl) countEl.textContent = "已选 " + picked.size + " 项"; }
 
-  // 输入法：只更新数据，不重建输入框，不打断 composition
-  kwEl.addEventListener("input", function(){ kw = kwEl.value; renderList(); });
-  kwEl.addEventListener("compositionend", function(){ kw = kwEl.value; renderList(); });
+  // 输入法：拼音组词期间不重绘列表，只更新数据；组词结束后再刷新，绝不重建输入框
+  let composing=false;
+  kwEl.addEventListener("compositionstart", function(){ composing=true; });
+  kwEl.addEventListener("compositionend", function(){ composing=false; kw=kwEl.value; renderList(); });
+  kwEl.addEventListener("input", function(){ if(composing) return; kw=kwEl.value; renderList(); });
 
   ov.box.addEventListener("change", function(e){
     const cb = e.target.closest("input[data-eid]"); if(!cb) return;
