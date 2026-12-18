@@ -3706,21 +3706,26 @@ function calcAxisTime(source) {
   const etV = endEl.value ? new Date(endEl.value) : null;
   const stOk = stV && !isNaN(stV.getTime());
   const etOk = etV && !isNaN(etV.getTime());
-  // 起止都有效：始终反算耗时（不受锁定影响）
+  const durVal = Number(durEl.value);
+  // 锁定开始：开始 + 耗时 = 结束（即使结束框有残值也优先按锁定方向算）
+  if (pinState.addAxis.start) {
+      if (stOk && durVal > 0) { const end = new Date(stV.getTime() + durVal*60000); endEl.value = formatDatetimeLocal(end); }
+      return;
+  }
+  // 锁定结束：结束 - 耗时 = 开始
+  if (pinState.addAxis.end) {
+      if (etOk && durVal > 0) { const start = new Date(etV.getTime() - durVal*60000); startEl.value = formatDatetimeLocal(start); }
+      return;
+  }
+  // 两端都没锁：起止都有 -> 反算耗时
   if (stOk && etOk) {
       const diff = (etV - stV) / 60000;
       if (diff >= 0) durEl.value = Math.round(diff);
       return;
   }
-  const durVal = Number(durEl.value);
-  if (pinState.addAxis.start) {
-      if (stOk && durVal > 0) { const end = new Date(stV.getTime() + durVal*60000); endEl.value = formatDatetimeLocal(end); }
-  } else if (pinState.addAxis.end) {
-      if (etOk && durVal > 0) { const start = new Date(etV.getTime() - durVal*60000); startEl.value = formatDatetimeLocal(start); }
-  } else {
-      if (stOk && durVal > 0) { const end = new Date(stV.getTime() + durVal*60000); endEl.value = formatDatetimeLocal(end); }
-      else if (etOk && durVal > 0) { const start = new Date(etV.getTime() - durVal*60000); startEl.value = formatDatetimeLocal(start); }
-  }
+  // 都没锁、只有一端 + 耗时 -> 算另一端
+  if (stOk && durVal > 0) { const end = new Date(stV.getTime() + durVal*60000); endEl.value = formatDatetimeLocal(end); }
+  else if (etOk && durVal > 0) { const start = new Date(etV.getTime() - durVal*60000); startEl.value = formatDatetimeLocal(start); }
 }
 
 function calcAxisEditTime(source) {
@@ -3731,20 +3736,22 @@ function calcAxisEditTime(source) {
   const etV = endEl.value ? new Date(endEl.value) : null;
   const stOk = stV && !isNaN(stV.getTime());
   const etOk = etV && !isNaN(etV.getTime());
+  const durVal = Number(durEl.value);
+  if (pinState.axisEdit.start) {
+      if (stOk && durVal > 0) { const end = new Date(stV.getTime() + durVal*60000); endEl.value = formatDatetimeLocal(end); }
+      return;
+  }
+  if (pinState.axisEdit.end) {
+      if (etOk && durVal > 0) { const start = new Date(etV.getTime() - durVal*60000); startEl.value = formatDatetimeLocal(start); }
+      return;
+  }
   if (stOk && etOk) {
       const diff = (etV - stV) / 60000;
       if (diff >= 0) durEl.value = Math.round(diff);
       return;
   }
-  const durVal = Number(durEl.value);
-  if (pinState.axisEdit.start) {
-      if (stOk && durVal > 0) { const end = new Date(stV.getTime() + durVal*60000); endEl.value = formatDatetimeLocal(end); }
-  } else if (pinState.axisEdit.end) {
-      if (etOk && durVal > 0) { const start = new Date(etV.getTime() - durVal*60000); startEl.value = formatDatetimeLocal(start); }
-  } else {
-      if (stOk && durVal > 0) { const end = new Date(stV.getTime() + durVal*60000); endEl.value = formatDatetimeLocal(end); }
-      else if (etOk && durVal > 0) { const start = new Date(etV.getTime() - durVal*60000); startEl.value = formatDatetimeLocal(start); }
-  }
+  if (stOk && durVal > 0) { const end = new Date(stV.getTime() + durVal*60000); endEl.value = formatDatetimeLocal(end); }
+  else if (etOk && durVal > 0) { const start = new Date(etV.getTime() - durVal*60000); startEl.value = formatDatetimeLocal(start); }
 }
 
 function pushUndo(actionName) {
